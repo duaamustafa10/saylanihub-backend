@@ -7,9 +7,22 @@ import fs from 'fs';
 import helmet from 'helmet';
 import path from 'path';
 import { Server as SocketIOServer } from 'socket.io';
-import { connectDB, ensureDbConnected, getDbStatus, hasConfiguredMongoUri, isMongoConnected } from './config/db.js';
-import { errorHandler, notFoundHandler } from './middlewares/errorHandler.js';
+
+import {
+  connectDB,
+  ensureDbConnected,
+  getDbStatus,
+  hasConfiguredMongoUri,
+  isMongoConnected,
+} from './config/db.js';
+
+import {
+  errorHandler,
+  notFoundHandler,
+} from './middlewares/errorHandler.js';
+
 import Conversation from './model/Conversation.js';
+
 import authRoutes from './routes/authRoutes.js';
 import chatRoutes from './routes/chatRoutes.js';
 import complaintRoutes from './routes/complaintRoutes.js';
@@ -18,6 +31,7 @@ import eventRoutes from './routes/eventRoutes.js';
 import lostFoundRoutes from './routes/lostFoundRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import volunteerRoutes from './routes/volunteerRoutes.js';
+
 import {
   addOnlineUser,
   emitToConversation,
@@ -25,11 +39,15 @@ import {
   removeOnlineUser,
   setSocketIO,
 } from './utils/socketEmitter.js';
+
 import { verifyAccessToken } from './utils/token.js';
 
 // Allowed frontend URLs
 const getAllowedOrigins = () => {
-  const list = ['http://localhost:3000', 'http://localhost:5173'];
+  const list = [
+    'http://localhost:3000',
+    'http://localhost:5173',
+  ];
 
   const configuredUrls = [
     process.env.CLIENT_URL,
@@ -46,8 +64,10 @@ const getAllowedOrigins = () => {
   return [...new Set(list)];
 };
 
+// Create Express application
 export const createExpressApp = () => {
   const app = express();
+
   app.set('trust proxy', 1);
 
   app.use(
@@ -75,7 +95,14 @@ export const createExpressApp = () => {
         return callback(new Error(`CORS blocked: ${origin}`));
       },
       credentials: true,
-      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+      methods: [
+        'GET',
+        'POST',
+        'PUT',
+        'PATCH',
+        'DELETE',
+        'OPTIONS',
+      ],
       allowedHeaders: [
         'Content-Type',
         'Authorization',
@@ -95,8 +122,12 @@ export const createExpressApp = () => {
     legacyHeaders: false,
   });
 
-  // Safe local upload serving when Cloudinary is not configured
-  const uploadsDir = path.resolve(process.cwd(), 'backend', 'uploads');
+  // Local uploads use backend/uploads.
+  // Vercel temporary uploads use /tmp/uploads.
+  const uploadsDir = process.env.VERCEL
+    ? path.join('/tmp', 'uploads')
+    : path.resolve(process.cwd(), 'uploads');
+
   fs.mkdirSync(uploadsDir, { recursive: true });
 
   app.use(
@@ -108,26 +139,42 @@ export const createExpressApp = () => {
     express.static(uploadsDir)
   );
 
+  // Health check
   app.get('/api/health', async (_req, res) => {
-    if (hasConfiguredMongoUri() && !isMongoConnected()) {
-      await connectDB({ force: true });
-    }
+    try {
+      if (hasConfiguredMongoUri() && !isMongoConnected()) {
+        await connectDB({ force: true });
+      }
 
-    res.json({
-      status: 'ok',
-      service: 'saylanihub-api',
-      database: getDbStatus(),
-    });
+      return res.json({
+        status: 'ok',
+        service: 'saylanihub-api',
+        database: getDbStatus(),
+      });
+    } catch (error) {
+      return res.status(500).json({
+        status: 'error',
+        service: 'saylanihub-api',
+        message: error.message,
+        database: getDbStatus(),
+      });
+    }
   });
 
+  // Ensure database connection for API requests
   app.use('/api', async (_req, _res, next) => {
-    if (hasConfiguredMongoUri() && !isMongoConnected()) {
-      await ensureDbConnected();
+    try {
+      if (hasConfiguredMongoUri() && !isMongoConnected()) {
+        await ensureDbConnected();
+      }
+
+      next();
+    } catch (error) {
+      next(error);
     }
-    next();
   });
 
-  // API Routes
+  // API routes
   app.use('/api/auth', authLimiter, authRoutes);
   app.use('/api/lost-found', lostFoundRoutes);
   app.use('/api/complaints', complaintRoutes);
@@ -143,7 +190,7 @@ export const createExpressApp = () => {
   return app;
 };
 
-// Socket.IO configuration
+// Socket.IO configuration for local/server deployments
 export const attachSocketIO = (httpServer) => {
   const allowedOrigins = getAllowedOrigins();
 
@@ -171,15 +218,18 @@ export const attachSocketIO = (httpServer) => {
     try {
       const token =
         socket.handshake.auth?.token ||
-        (socket.handshake.headers?.authorization || '').replace(/^Bearer\s+/i, '');
+        (socket.handshake.headers?.authorization || '')
+          .replace(/^Bearer\s+/i, '');
 
       if (!token) {
         return next(new Error('Authentication required'));
       }
 
       const decoded = verifyAccessToken(token);
+
       socket.userId = String(decoded.sub);
       socket.userRole = decoded.role;
+
       next();
     } catch {
       next(new Error('Invalid authentication token'));
@@ -202,11 +252,16 @@ export const attachSocketIO = (httpServer) => {
       try {
         const conv = await Conversation.findById(conversationId).lean();
 
-        if (conv && (conv.participants || []).some((p) => String(p) === userId)) {
+        if (
+          conv &&
+          (conv.participants || []).some(
+            (p) => String(p) === userId
+          )
+        ) {
           socket.join(`conv:${String(conversationId)}`);
         }
       } catch {
-        // Ignore invalid room id
+        // Ignore invalid conversation IDs
       }
     });
 
@@ -233,3 +288,8 @@ export const attachSocketIO = (httpServer) => {
 
   return io;
 };
+
+// Vercel requires the Express application as the default export.
+const app = createExpressApp();
+
+export default app;
